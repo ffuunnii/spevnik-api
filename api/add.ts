@@ -1,197 +1,95 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { Client } from 'pg';
-import multiparty from "multiparty";
-import * as ftp from "basic-ftp";
-import crypto from "crypto";
-import path from "path";
+import type { VercelRequest } from '@vercel/node';
+import formidable from 'formidable';
+import path from 'node:path';
+import { ATTACHMENTS, isAttachmentKind, MAX_UPLOAD_BYTES, type AttachmentKind } from '../lib/attachments.js';
+import { requireUser, type AuthUser } from '../lib/auth.js';
+import { withClient } from '../lib/db.js';
+import { removeFileByUrl, uploadFile } from '../lib/ftp.js';
+import { body, HttpError, optionalInt, queryParam, requireInt, requireString, route } from '../lib/http.js';
 
-const allowCors = fn => async (req, res) => {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
-  if (req.method === 'OPTIONS') {
-    res.status(200).end();
-    return;
+/**
+ * POST /api/add?type=song       JSON { name, category_id, subcategory_id?, content }
+ * POST /api/add?type=playlist   JSON { name, date, song_ids? }
+ * POST /api/add?type=recording  multipart { name, song_id, file }
+ * POST /api/add?type=sheet      multipart { name, song_id, file }
+ */
+export default route(['POST'], async (req, res) => {
+  const user = await requireUser(req);
+  const type = queryParam(req, 'type');
+
+  if (isAttachmentKind(type)) return res.json(await addAttachment(req, user, type));
+
+  const data = body(req);
+
+  if (type === 'song') {
+    if (!Array.isArray(data.content)) throw new HttpError(400, 'Field "content" must be an array');
+    const row = await withClient(async (db) =>
+      (
+        await db.query(
+          `INSERT INTO songs (name, category_id, subcategory_id, content) VALUES ($1, $2, $3, $4) RETURNING *`,
+          [
+            requireString(data.name, 'name'),
+            requireInt(data.category_id, 'category_id'),
+            optionalInt(data.subcategory_id, 'subcategory_id'),
+            JSON.stringify(data.content),
+          ],
+        )
+      ).rows[0],
+    );
+    return res.json(row);
   }
-  return await fn(req, res);
-};
 
-const connectClient = () => {
-  return new Client({
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT),
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASS,
-  });
-};
-
-async function handler(req: VercelRequest, res: VercelResponse) {
-  const type = req.query.type;
-
-  if (type === 'recording') {
-    return handleRecordingUpload(req, res);
+  if (type === 'playlist') {
+    const songIds = Array.isArray(data.song_ids) ? data.song_ids.map((id) => requireInt(id, 'song_ids')) : [];
+    const row = await withClient(async (db) =>
+      (
+        await db.query(
+          `INSERT INTO playlists (name, date, song_ids, user_id) VALUES ($1, $2, $3, $4) RETURNING *`,
+          [requireString(data.name, 'name'), requireString(data.date, 'date'), songIds, user.id],
+        )
+      ).rows[0],
+    );
+    return res.json(row);
   }
 
-  if (type === 'sheet') {
-    return handleSheetUpload(req, res);
-  }
+  throw new HttpError(400, 'Invalid type');
+});
 
-  const client = connectClient();
-  await client.connect();
+async function addAttachment(req: VercelRequest, user: AuthUser, kind: AttachmentKind) {
+  const { table, orderColumn, extensions } = ATTACHMENTS[kind];
 
+  const form = formidable({ maxFiles: 1, maxFileSize: MAX_UPLOAD_BYTES });
+  let fields: formidable.Fields;
+  let files: formidable.Files;
   try {
-    if (type === 'playlist') {
-      const { name, date, user_id, songs_id } = req.body;
-      const query = `
-        INSERT INTO playlists (name, date, song_ids, user_id)
-        VALUES ($1, $2, $3, $4)
-        RETURNING *`;
-      const result = await client.query(query, [name, date, songs_id, user_id]);
-      return res.json(result.rows);
-    }
+    [fields, files] = await form.parse(req);
+  } catch {
+    throw new HttpError(413, 'File is too large (max 4.5 MB)');
+  }
 
-    if (type === 'song') {
-      const { name, category_id, content, subcategory_id } = req.body;
-      const query = `
-        INSERT INTO songs (category_id, name, content, subcategory_id)
-        VALUES ($1, $2, $3, $4)
-        RETURNING *`;
-      const result = await client.query(query, [
-        category_id,
-        name,
-        JSON.stringify(content),
-        subcategory_id || null
-      ]);
-      return res.json(result.rows);
-    }
+  const file = files.file?.[0];
+  if (!file) throw new HttpError(400, 'Missing file');
+  const originalName = file.originalFilename ?? 'file';
+  if (!(extensions as readonly string[]).includes(path.extname(originalName).toLowerCase())) {
+    throw new HttpError(400, `Allowed file types: ${extensions.join(', ')}`);
+  }
+  const name = requireString(fields.name?.[0], 'name');
+  const songId = requireInt(fields.song_id?.[0], 'song_id');
 
-    return res.status(400).json({ error: 'Invalid type' });
-  } catch (error) {
-    console.error(error.stack);
-    return res.status(500).json({ error: 'Database error' });
-  } finally {
-    client.end();
+  const url = await uploadFile(file.filepath, originalName);
+  try {
+    return await withClient(async (db) =>
+      (
+        await db.query(
+          `INSERT INTO ${table} (name, pathtofile, song_id, user_id, ${orderColumn})
+           VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(${orderColumn}), 0) + 1 FROM ${table} WHERE song_id = $3))
+           RETURNING *`,
+          [name, url, songId, user.id],
+        )
+      ).rows[0],
+    );
+  } catch (err) {
+    await removeFileByUrl(url); // don't leave an orphaned file on FTP
+    throw err;
   }
 }
-
-// special handler for recording (with file)
-async function handleRecordingUpload(req: VercelRequest, res: VercelResponse) {
-  const form = new multiparty.Form();
-  const data: any = await new Promise((resolve, reject) => {
-    form.parse(req, function (err, fields, files) {
-      if (err) reject({ err });
-      resolve({ fields, files });
-    });
-  });
-
-  const originalFilename = data.files.file[0]?.originalFilename;
-  const localPath = data.files.file[0]?.path;
-  const extension = path.extname(originalFilename);
-  const hash = crypto.createHash('md5').update(String(new Date()) + originalFilename).digest('hex');
-  const remotePath = `${hash}${extension}`;
-
-  const ftpClient = new ftp.Client();
-  ftpClient.ftp.verbose = true;
-
-  try {
-    await ftpClient.access({
-      host: process.env.FTP_HOST,
-      user: process.env.FTP_USER,
-      password: process.env.FTP_PASS,
-    });
-    await ftpClient.uploadFrom(localPath, remotePath);
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ success: false, error: 'FTP upload failed' });
-  } finally {
-    ftpClient.close();
-  }
-
-  const client = connectClient();
-  await client.connect();
-
-  try {
-    const query = `
-      INSERT INTO recordings (name, pathtofile, song_id, user_id, recording_order)
-      VALUES ($1, $2, $3, $4, $5)`;
-    await client.query(query, [
-      data.fields.name[0],
-      `${process.env.RECORDING_URL}${remotePath}`,
-      data.fields.song_id[0],
-      data.fields.user_id[0],
-      data.fields.recording_order[0],
-    ]);
-    return res.json({ success: true });
-  } catch (err) {
-    console.error(err.stack);
-    return res.status(500).json({ success: false, error: 'DB insert failed' });
-  } finally {
-    client.end();
-  }
-}
-
-// special handler for music sheets (with file)
-async function handleSheetUpload(req: VercelRequest, res: VercelResponse) {
-  const form = new multiparty.Form();
-  const data: any = await new Promise((resolve, reject) => {
-    form.parse(req, function (err, fields, files) {
-      if (err) reject({ err });
-      resolve({ fields, files });
-    });
-  });
-
-  const originalFilename = data.files.file[0]?.originalFilename;
-  const localPath = data.files.file[0]?.path;
-  const extension = path.extname(originalFilename);
-  const hash = crypto.createHash('md5').update(String(new Date()) + originalFilename).digest('hex');
-  const remotePath = `${hash}${extension}`;
-
-  const ftpClient = new ftp.Client();
-  ftpClient.ftp.verbose = true;
-
-  try {
-    await ftpClient.access({
-      host: process.env.FTP_HOST,
-      user: process.env.FTP_USER,
-      password: process.env.FTP_PASS,
-    });
-    await ftpClient.uploadFrom(localPath, remotePath);
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ success: false, error: 'FTP upload failed' });
-  } finally {
-    ftpClient.close();
-  }
-
-  const client = connectClient();
-  await client.connect();
-
-  try {
-    const query = `
-      INSERT INTO sheets (name, pathtofile, song_id, user_id, sheet_order)
-      VALUES ($1, $2, $3, $4, $5)`;
-    await client.query(query, [
-      data.fields.name[0],
-      `${process.env.RECORDING_URL}${remotePath}`,
-      data.fields.song_id[0],
-      data.fields.user_id[0],
-      data.fields.sheet_order[0],
-    ]);
-    return res.json({ success: true });
-  } catch (err) {
-    console.error(err.stack);
-    return res.status(500).json({ success: false, error: 'DB insert failed' });
-  } finally {
-    client.end();
-  }
-}
-
-module.exports = allowCors(handler);
-
-export const config = {
-  api: {
-    bodyParser: false,
-  },
-};

@@ -1,49 +1,33 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { Client } from 'pg';
+import { withClient } from '../lib/db.js';
+import { HttpError, queryParam, route } from '../lib/http.js';
 
-const allowCors = fn => async (req, res) => {
-  res.setHeader('Access-Control-Allow-Credentials', true)
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT')
-  res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version')
-  if (req.method === 'OPTIONS') {
-    res.status(200).end()
-    return
+/** Tables that may be read without signing in. `users` is deliberately not here. */
+const PUBLIC_TABLES = ['categories', 'subcategories', 'songs', 'playlists', 'recordings', 'sheets'] as const;
+type PublicTable = (typeof PUBLIC_TABLES)[number];
+
+const isPublicTable = (name: string): name is PublicTable =>
+  (PUBLIC_TABLES as readonly string[]).includes(name);
+
+/**
+ * GET /api/get                      -> { categories: [...], songs: [...], ... } (everything in one request)
+ * GET /api/get?tablename=songs      -> [...]
+ */
+export default route(['GET'], async (req, res) => {
+  const tablename = queryParam(req, 'tablename');
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (tablename === undefined) {
+    const data = await withClient(async (db) => {
+      const result: Record<string, unknown[]> = {};
+      for (const table of PUBLIC_TABLES) {
+        result[table] = (await db.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
+      }
+      return result;
+    });
+    return res.json(data);
   }
-  return await fn(req, res)
-};
 
-const allowedTables = ['songs', 'recordings', 'playlists', 'users', 'categories', 'subcategories', 'sheets'];
-
-async function handler(req: VercelRequest, res: VercelResponse) {
-  const { tablename } = req.query;
-
-  if (!tablename || typeof tablename !== 'string') {
-    return res.status(400).json({ error: 'Missing or invalid tablename' });
-  }
-
-  if (!allowedTables.includes(tablename)) {
-    return res.status(403).json({ error: 'Access to this table is not allowed' });
-  }
-
-  const client = new Client({
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT),
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASS,
-  });
-
-  try {
-    await client.connect();
-    const result = await client.query(`SELECT * FROM ${tablename}`);
-    res.json(result.rows);
-  } catch (err) {
-    console.error(err.stack);
-    res.status(500).json({ error: 'Database query failed' });
-  } finally {
-    client.end();
-  }
-}
-
-module.exports = allowCors(handler);
+  if (!isPublicTable(tablename)) throw new HttpError(400, 'Invalid tablename');
+  const rows = await withClient(async (db) => (await db.query(`SELECT * FROM ${tablename} ORDER BY id`)).rows);
+  return res.json(rows);
+});
