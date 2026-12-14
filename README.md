@@ -24,7 +24,9 @@ Only Google accounts whose email exists in the `users` table can sign in.
 npm install
 cp .env.example .env   # fill in
 npm run typecheck
-npx vercel dev         # http://localhost:3000/api/...
+npm run local          # http://localhost:3000/api/... (runs api/ handlers with tsx, reloads on change)
 ```
+
+`vercel dev` also works, but on Windows it needs Developer Mode (symlink rights).
 
 All env variables are documented in `.env.example` and must also be set in the Vercel project settings.

@@ -6,7 +6,12 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["api", "lib"]
+  "include": [
+    "api",
+    "lib",
+    "scripts"
+  ]
 }
