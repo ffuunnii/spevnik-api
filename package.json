@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "local": "tsx watch scripts/local-server.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test lib/*.test.ts"
   },
   "dependencies": {
     "basic-ftp": "^6.2.6",

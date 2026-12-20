@@ -2,6 +2,7 @@ import { ATTACHMENTS, isAttachmentKind } from '../lib/attachments.js';
 import { requireUser } from '../lib/auth.js';
 import { withTransaction } from '../lib/db.js';
 import { removeFilesByUrl } from '../lib/ftp.js';
+import { removeSong } from '../lib/playlistParts.js';
 import { body, HttpError, queryParam, requireInt, route } from '../lib/http.js';
 
 /**
@@ -25,7 +26,15 @@ export default route(['POST'], async (req, res) => {
         `DELETE FROM sheets WHERE song_id = $1 RETURNING pathtofile`,
         [id],
       );
-      await db.query(`UPDATE playlists SET song_ids = array_remove(song_ids, $1) WHERE $1 = ANY(song_ids)`, [id]);
+      // Rebuilt in JS rather than array_remove, so the mass-part labels stay aligned with the songs.
+      const playlists = await db.query<{ id: number; song_ids: number[]; parts: (string | null)[] | null }>(
+        `SELECT id, song_ids, parts FROM playlists WHERE $1 = ANY(song_ids) FOR UPDATE`,
+        [id],
+      );
+      for (const p of playlists.rows) {
+        const next = removeSong(p.song_ids, p.parts, id);
+        await db.query(`UPDATE playlists SET song_ids = $1, parts = $2 WHERE id = $3`, [next.song_ids, next.parts, p.id]);
+      }
       const deleted = await db.query(`DELETE FROM songs WHERE id = $1`, [id]);
       if (deleted.rowCount === 0) throw new HttpError(404, 'Not found');
       return [...files.rows, ...sheets.rows].map((r) => r.pathtofile);

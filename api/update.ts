@@ -1,11 +1,12 @@
 import { ATTACHMENTS, isAttachmentKind } from '../lib/attachments.js';
 import { requireUser } from '../lib/auth.js';
 import { withClient, withTransaction } from '../lib/db.js';
+import { parseParts } from '../lib/playlistParts.js';
 import { body, HttpError, optionalInt, queryParam, requireInt, requireString, route } from '../lib/http.js';
 
 /**
  * POST /api/update?type=song       { id, name?, category_id?, subcategory_id?, content? }
- * POST /api/update?type=playlist   { id, name?, date?, song_ids? }
+ * POST /api/update?type=playlist   { id, name?, date?, song_ids?, parts? }  (song_ids without parts clears the labels)
  * POST /api/update?type=recording  { id, name }
  * POST /api/update?type=sheet      { id, name }
  * POST /api/update?type=order      { kind: 'recording' | 'sheet', song_id, ids: [...] }  (ids in the new order)
@@ -54,6 +55,10 @@ export default route(['POST'], async (req, res) => {
     if (data.song_ids !== undefined) {
       if (!Array.isArray(data.song_ids)) throw new HttpError(400, 'Field "song_ids" must be an array');
       set('song_ids', data.song_ids.map((s) => requireInt(s, 'song_ids')));
+      // Labels belong to positions, so new song_ids always come with their parts (or none at all).
+      set('parts', parseParts(data.parts, data.song_ids.length) ?? null);
+    } else if (data.parts !== undefined) {
+      throw new HttpError(400, 'Field "parts" needs "song_ids"');
     }
   } else if (isAttachmentKind(type)) {
     table = ATTACHMENTS[type].table;

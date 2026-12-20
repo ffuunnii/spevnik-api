@@ -5,11 +5,12 @@ import { ATTACHMENTS, isAttachmentKind, MAX_UPLOAD_BYTES, type AttachmentKind } 
 import { requireUser, type AuthUser } from '../lib/auth.js';
 import { withClient } from '../lib/db.js';
 import { removeFileByUrl, uploadFile } from '../lib/ftp.js';
+import { parseParts } from '../lib/playlistParts.js';
 import { body, HttpError, optionalInt, queryParam, requireInt, requireString, route } from '../lib/http.js';
 
 /**
  * POST /api/add?type=song       JSON { name, category_id, subcategory_id?, content }
- * POST /api/add?type=playlist   JSON { name, date, song_ids? }
+ * POST /api/add?type=playlist   JSON { name, date, song_ids?, parts? }  (parts aligned with song_ids)
  * POST /api/add?type=recording  multipart { name, song_id, file }
  * POST /api/add?type=sheet      multipart { name, song_id, file }
  */
@@ -41,11 +42,12 @@ export default route(['POST'], async (req, res) => {
 
   if (type === 'playlist') {
     const songIds = Array.isArray(data.song_ids) ? data.song_ids.map((id) => requireInt(id, 'song_ids')) : [];
+    const parts = parseParts(data.parts, songIds.length) ?? null;
     const row = await withClient(async (db) =>
       (
         await db.query(
-          `INSERT INTO playlists (name, date, song_ids, user_id) VALUES ($1, $2, $3, $4) RETURNING *`,
-          [requireString(data.name, 'name'), requireString(data.date, 'date'), songIds, user.id],
+          `INSERT INTO playlists (name, date, song_ids, parts, user_id) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+          [requireString(data.name, 'name'), requireString(data.date, 'date'), songIds, parts, user.id],
         )
       ).rows[0],
     );
