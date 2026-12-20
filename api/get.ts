@@ -12,6 +12,9 @@ const isPublicTable = (name: string): name is PublicTable =>
 /** Names only: e-mails stay private. Shown as "Pripravil(a)" on playlists. */
 const USERS_QUERY = `SELECT id, firstname, lastname FROM users ORDER BY id`;
 
+/** Deleted playlists stay in the table (deleted_at set) so they can be restored, but are never listed. */
+const liveOnly = (table: string) => (table === 'playlists' ? ' AND deleted_at IS NULL' : '');
+
 /**
  * GET /api/get                              -> { categories: [...], songs: [...], users: [...], ... } (everything at once)
  * GET /api/get?tablename=songs              -> [...]
@@ -35,7 +38,7 @@ export default route(['GET'], async (req, res) => {
     const data = await withClient(async (db) => {
       const result: Record<string, unknown[]> = {};
       for (const table of PUBLIC_TABLES) {
-        result[table] = (await db.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
+        result[table] = (await db.query(`SELECT * FROM ${table} WHERE true${liveOnly(table)} ORDER BY id`)).rows;
       }
       result.users = (await db.query(USERS_QUERY)).rows;
       return result;
@@ -49,11 +52,13 @@ export default route(['GET'], async (req, res) => {
   const idParam = queryParam(req, 'id');
   if (idParam !== undefined) {
     const id = requireInt(idParam, 'id');
-    const row = await withClient(async (db) => (await db.query(`SELECT * FROM ${tablename} WHERE id = $1`, [id])).rows[0]);
+    const row = await withClient(async (db) => (await db.query(`SELECT * FROM ${tablename} WHERE id = $1${liveOnly(tablename)}`, [id])).rows[0]);
     if (!row) throw new HttpError(404, 'Not found');
     return res.json(row);
   }
 
-  const rows = await withClient(async (db) => (await db.query(`SELECT * FROM ${tablename} ORDER BY id`)).rows);
+  const rows = await withClient(
+    async (db) => (await db.query(`SELECT * FROM ${tablename} WHERE true${liveOnly(tablename)} ORDER BY id`)).rows,
+  );
   return res.json(rows);
 });

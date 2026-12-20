@@ -15,7 +15,7 @@ Serverless API (Vercel) for [Spevník](https://spevnik.sbb.sk). Data lives in Po
 | POST | `/api/add?type=recording\|sheet` | ✔ | multipart `name, song_id, file` (max 4.5 MB) |
 | POST | `/api/update?type=song\|playlist\|recording\|sheet` | ✔ | `{ id, ...fields }` |
 | POST | `/api/update?type=order` | ✔ | `{ kind: 'recording'\|'sheet', song_id, ids }` |
-| POST | `/api/delete?type=song\|playlist\|recording\|sheet` | ✔ | `{ id }` – deleting a song also deletes its files and removes it from playlists |
+| POST | `/api/delete?type=song\|playlist\|recording\|sheet` | ✔ | `{ id }` – deleting a song also deletes its files and removes it from playlists; a playlist is only marked deleted (`deleted_at`) and comes back with `/api/update?type=playlist { id, restore: true }` |
 
 "Auth ✔" = header `Authorization: Bearer <token from /api/signin>`.
 Only Google accounts whose email exists in the `users` table can sign in. `/api/get` shows other people

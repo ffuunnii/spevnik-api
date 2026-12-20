@@ -10,6 +10,8 @@ import { body, HttpError, queryParam, requireInt, route } from '../lib/http.js';
  *
  * Deleting a song also deletes its recordings and sheets (rows and files)
  * and removes it from every playlist.
+ * A playlist is only marked deleted (deleted_at), so it can be restored:
+ * POST /api/update?type=playlist { id, restore: true }.
  */
 export default route(['POST'], async (req, res) => {
   await requireUser(req);
@@ -41,7 +43,7 @@ export default route(['POST'], async (req, res) => {
     }
 
     if (type === 'playlist') {
-      const deleted = await db.query(`DELETE FROM playlists WHERE id = $1`, [id]);
+      const deleted = await db.query(`UPDATE playlists SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [id]);
       if (deleted.rowCount === 0) throw new HttpError(404, 'Not found');
       return [];
     }

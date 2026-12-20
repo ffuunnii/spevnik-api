@@ -7,6 +7,7 @@ import { body, HttpError, optionalInt, queryParam, requireInt, requireString, ro
 /**
  * POST /api/update?type=song       { id, name?, category_id?, subcategory_id?, content? }
  * POST /api/update?type=playlist   { id, name?, date?, song_ids?, parts? }  (song_ids without parts clears the labels)
+ * POST /api/update?type=playlist   { id, restore: true }  (brings back a deleted playlist)
  * POST /api/update?type=recording  { id, name }
  * POST /api/update?type=sheet      { id, name }
  * POST /api/update?type=order      { kind: 'recording' | 'sheet', song_id, ids: [...] }  (ids in the new order)
@@ -31,6 +32,17 @@ export default route(['POST'], async (req, res) => {
   }
 
   const id = requireInt(data.id, 'id');
+
+  if (type === 'playlist' && data.restore === true) {
+    const row = await withClient(
+      async (db) =>
+        (await db.query(`UPDATE playlists SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL RETURNING *`, [id]))
+          .rows[0],
+    );
+    if (!row) throw new HttpError(404, 'Not found');
+    return res.json(row);
+  }
+
   const sets: string[] = [];
   const values: unknown[] = [];
   const set = (column: string, value: unknown) => {
@@ -39,6 +51,8 @@ export default route(['POST'], async (req, res) => {
   };
 
   let table: string;
+  // Deleted playlists can only be restored, not edited.
+  let where = '';
   if (type === 'song') {
     table = 'songs';
     if (data.name !== undefined) set('name', requireString(data.name, 'name'));
@@ -50,6 +64,7 @@ export default route(['POST'], async (req, res) => {
     }
   } else if (type === 'playlist') {
     table = 'playlists';
+    where = ' AND deleted_at IS NULL';
     if (data.name !== undefined) set('name', requireString(data.name, 'name'));
     if (data.date !== undefined) set('date', requireString(data.date, 'date'));
     if (data.song_ids !== undefined) {
@@ -71,7 +86,7 @@ export default route(['POST'], async (req, res) => {
   values.push(id);
   const row = await withClient(
     async (db) =>
-      (await db.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${values.length} RETURNING *`, values)).rows[0],
+      (await db.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${values.length}${where} RETURNING *`, values)).rows[0],
   );
   if (!row) throw new HttpError(404, 'Not found');
   return res.json(row);
